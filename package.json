@@ -1,6 +1,6 @@
 {
   "name": "masonry-simple",
-  "version": "5.0.4",
+  "version": "6.0.0-dev.0",
   "description": "MasonrySimple implements a simple system for placing masonry style elements using CSS Grid. Masonry placement is used for dynamic grids where elements may have different heights and need to be placed neatly without gaps.",
   "author": "Maxim <m@nilmuse.com>",
   "license": "MIT",
@@ -27,6 +27,7 @@
     "format": "biome format --write src tests tsdown.config.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test:smoke": "node --test \"tests/**/*.js\"",
+    "test:browser": "node tests/browser/regression.mjs",
     "pack:check": "npm pack --dry-run && publint && attw --pack . --profile node16 --ignore-rules false-export-default",
     "prepublishOnly": "npm run clean && npm run verify"
   },
@@ -60,6 +61,7 @@
     "@nilmuse/biome-config": "^0.1.3",
     "@nilmuse/tsconfig-base": "^0.1.3",
     "@nilmuse/tsdown-config": "^0.1.3",
+    "playwright": "1.62.1",
     "publint": "^0.3.21",
     "rimraf": "6.1.3",
     "tsdown": "0.22.3",

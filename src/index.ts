@@ -2,26 +2,33 @@ interface MasonrySimpleOptions {
   container?: HTMLElement | string;
 }
 
+interface ItemState {
+  value: string;
+  priority: string;
+}
+
+const containerOwners = new WeakMap<HTMLElement, MasonrySimple>();
+const itemOwners = new WeakMap<HTMLElement, MasonrySimple>();
+
+function isHTMLElement(element: Element | null | undefined): element is HTMLElement {
+  // Namespace checks also accept adopted HTML nodes whose prototype belongs to another realm.
+  return element?.nodeType === 1 && element.namespaceURI === 'http://www.w3.org/1999/xhtml';
+}
+
 export default class MasonrySimple {
   private readonly containerOption: HTMLElement | string | undefined;
   private container: HTMLElement | null = null;
-  private gridItems: HTMLElement[] = [];
+  private view: (Window & typeof globalThis) | null = null;
+  private gridItems = new Map<HTMLElement, ItemState>();
   private rowHeight = 1;
   private rowGap = 0;
   private resizeScheduled = false;
   private rafId: number | null = null;
   private resizeObserver: ResizeObserver | null = null;
   private mutationObserver: MutationObserver | null = null;
-  private observerAbortController: AbortController | null = null;
-  private imageAbortController: AbortController | null = null;
-  private observedImages = new WeakSet<HTMLImageElement>();
+  private lifecycle: AbortController | null = null;
   private isInitialized = false;
-  private isDestroyed = false;
-  private originalContainerStyles = {
-    gridAutoRows: '',
-    contain: '',
-    alignItems: '',
-  };
+  private originalContainerStyles: [string, string, string][] = [];
 
   constructor(options: MasonrySimpleOptions = {}) {
     this.containerOption = options.container;
@@ -30,24 +37,35 @@ export default class MasonrySimple {
   public init(): void {
     if (this.isInitialized) return;
 
-    this.container = this.resolveContainer();
+    const container = this.resolveContainer();
+    const view = container?.ownerDocument.defaultView;
 
-    if (!this.container) return;
+    if (!container || !view) return;
+    if (containerOwners.has(container)) {
+      throw new Error('MasonrySimple: container is already managed by another instance');
+    }
 
+    this.container = container;
+    this.view = view;
     this.isInitialized = true;
-    this.isDestroyed = false;
+    containerOwners.set(container, this);
 
-    this.setupAbortControllers();
-    this.storeContainerStyles();
-    this.initializeContainerStyles();
-    this.initializeGridItems();
-    this.setupResizeObserver();
-    this.setupMutationObserver();
-    this.scheduleLayout();
+    try {
+      this.lifecycle = new view.AbortController();
+      this.storeContainerStyles();
+      this.initializeContainerStyles();
+      this.setupResizeObserver();
+      this.initializeGridItems();
+      this.setupMutationObserver();
+      this.scheduleLayout();
+    } catch (error) {
+      this.destroy();
+      throw error;
+    }
   }
 
   public refresh(): void {
-    if (!this.isInitialized || this.isDestroyed || !this.container) return;
+    if (!this.isInitialized || !this.container) return;
 
     this.initializeGridItems();
     this.scheduleLayout();
@@ -56,61 +74,53 @@ export default class MasonrySimple {
   public destroy(): void {
     if (!this.isInitialized && !this.container) return;
 
-    this.isDestroyed = true;
     this.isInitialized = false;
+    this.lifecycle?.abort();
     this.cancelScheduledLayout();
-    this.observerAbortController?.abort();
-    this.imageAbortController?.abort();
     this.resizeObserver?.disconnect();
     this.mutationObserver?.disconnect();
-    this.gridItems.forEach((item) => {
-      item.style.gridRowEnd = '';
-    });
+    for (const item of this.gridItems.keys()) this.releaseItem(item);
 
-    if (this.container) {
-      this.container.style.gridAutoRows = this.originalContainerStyles.gridAutoRows;
-      this.container.style.contain = this.originalContainerStyles.contain;
-      this.container.style.alignItems = this.originalContainerStyles.alignItems;
+    if (this.container && containerOwners.get(this.container) === this) {
+      for (const [property, value, priority] of this.originalContainerStyles) {
+        this.container.style.setProperty(property, value, priority);
+      }
+      containerOwners.delete(this.container);
     }
 
-    this.gridItems = [];
     this.rowHeight = 1;
     this.rowGap = 0;
     this.resizeObserver = null;
     this.mutationObserver = null;
-    this.observerAbortController = null;
-    this.imageAbortController = null;
-    this.observedImages = new WeakSet<HTMLImageElement>();
+    this.lifecycle = null;
     this.resizeScheduled = false;
     this.container = null;
-    this.originalContainerStyles = {
-      gridAutoRows: '',
-      contain: '',
-      alignItems: '',
-    };
+    this.view = null;
+    this.originalContainerStyles = [];
   }
 
   private resolveContainer(): HTMLElement | null {
-    if (this.containerOption instanceof HTMLElement) {
-      return this.containerOption;
-    }
-
     if (typeof document === 'undefined') return null;
 
-    if (typeof this.containerOption === 'string') {
-      return document.querySelector<HTMLElement>(this.containerOption);
-    }
+    const container =
+      typeof this.containerOption === 'string'
+        ? document.querySelector(this.containerOption)
+        : (this.containerOption ?? document.querySelector('.masonry'));
 
-    return document.querySelector<HTMLElement>('.masonry');
+    return isHTMLElement(container) ? container : null;
   }
 
   private scheduleLayout(): void {
-    if (!this.isInitialized || this.isDestroyed || !this.container || this.resizeScheduled) return;
+    if (!this.isInitialized || !this.container || this.resizeScheduled) return;
+
+    const signal = this.lifecycle?.signal;
+    if (!signal || !this.view) return;
 
     this.resizeScheduled = true;
 
-    if (typeof requestAnimationFrame === 'function') {
-      this.rafId = requestAnimationFrame(() => {
+    if (typeof this.view.requestAnimationFrame === 'function') {
+      this.rafId = this.view.requestAnimationFrame(() => {
+        if (signal.aborted) return;
         this.rafId = null;
         this.resizeScheduled = false;
         this.performLayout();
@@ -125,8 +135,8 @@ export default class MasonrySimple {
   }
 
   private cancelScheduledLayout(): void {
-    if (this.rafId !== null && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(this.rafId);
+    if (this.rafId !== null && typeof this.view?.cancelAnimationFrame === 'function') {
+      this.view.cancelAnimationFrame(this.rafId);
     }
 
     this.rafId = null;
@@ -134,7 +144,7 @@ export default class MasonrySimple {
   }
 
   private performLayout(): void {
-    if (!this.isInitialized || this.isDestroyed || !this.container) return;
+    if (!this.isInitialized || !this.container) return;
 
     this.measureContainerMetrics();
     this.resizeAllItems();
@@ -142,10 +152,15 @@ export default class MasonrySimple {
 
   private resizeAllItems(): void {
     const denominator = this.rowHeight + this.rowGap;
+    const updates: [HTMLElement, number][] = [];
 
-    this.gridItems.forEach((item) => {
+    this.gridItems.forEach((_state, item) => {
+      if (item.parentElement !== this.container) {
+        this.releaseItem(item);
+        return;
+      }
       if (denominator <= 0 || !Number.isFinite(denominator)) {
-        item.style.gridRowEnd = 'span 1';
+        updates.push([item, 1]);
 
         return;
       }
@@ -154,32 +169,51 @@ export default class MasonrySimple {
         1,
         Math.ceil((item.getBoundingClientRect().height + this.rowGap) / denominator),
       );
-      item.style.gridRowEnd = `span ${rowSpan}`;
+      updates.push([item, Number.isFinite(rowSpan) ? rowSpan : 1]);
     });
-  }
 
-  private setupAbortControllers(): void {
-    this.observerAbortController = new AbortController();
-    this.imageAbortController = new AbortController();
-
-    this.observerAbortController.signal.addEventListener('abort', () => {
-      this.resizeObserver?.disconnect();
-      this.mutationObserver?.disconnect();
-    });
+    for (const [item, rowSpan] of updates) item.style.gridRowEnd = `span ${rowSpan}`;
   }
 
   private setupResizeObserver(): void {
-    if (!this.container || typeof ResizeObserver === 'undefined') return;
+    const signal = this.lifecycle?.signal;
+    if (!this.container || !signal || !this.view) return;
+    if (typeof this.view.ResizeObserver !== 'function') {
+      const onImageEvent = (event: Event): void => {
+        const image = event.target as Element | null;
+        if (!signal.aborted && image?.localName === 'img' && this.container?.contains(image)) {
+          this.scheduleLayout();
+        }
+      };
+      this.container.addEventListener('load', onImageEvent, { capture: true, signal });
+      this.container.addEventListener('error', onImageEvent, { capture: true, signal });
+      return;
+    }
 
-    this.resizeObserver = new ResizeObserver(() => this.handleResize());
+    this.resizeObserver = new this.view.ResizeObserver((entries) => {
+      if (signal.aborted) return;
+      if (
+        entries.some(
+          ({ target }) =>
+            target === this.container ||
+            (isHTMLElement(target) &&
+              target.parentElement === this.container &&
+              this.gridItems.has(target)),
+        )
+      ) {
+        this.scheduleLayout();
+      }
+    });
 
-    this.resizeObserver.observe(this.container);
+    this.resizeObserver.observe(this.container, { box: 'border-box' });
   }
 
   private setupMutationObserver(): void {
-    if (!this.container || typeof MutationObserver === 'undefined') return;
+    const signal = this.lifecycle?.signal;
+    if (!this.container || !signal || typeof this.view?.MutationObserver !== 'function') return;
 
-    this.mutationObserver = new MutationObserver(() => {
+    this.mutationObserver = new this.view.MutationObserver(() => {
+      if (signal.aborted) return;
       this.initializeGridItems();
       this.scheduleLayout();
     });
@@ -188,10 +222,6 @@ export default class MasonrySimple {
       childList: true,
       subtree: false,
     });
-  }
-
-  private handleResize(): void {
-    this.scheduleLayout();
   }
 
   private initializeContainerStyles(): void {
@@ -203,54 +233,77 @@ export default class MasonrySimple {
   }
 
   private measureContainerMetrics(): void {
-    if (!this.container) return;
+    if (!this.container || !this.view) return;
 
-    const cs = getComputedStyle(this.container);
+    const cs = this.view.getComputedStyle(this.container);
 
     this.rowGap = this.parseCssPixelValue(cs.rowGap);
 
     const parsedRowHeight = this.parseCssPixelValue(cs.gridAutoRows);
 
     this.rowHeight = parsedRowHeight > 0 ? parsedRowHeight : 1;
+
+    if (Number.isInteger(this.rowHeight) && Number.isInteger(this.rowGap)) return;
+
+    // Grid uses quantized lengths; computed decimal px can underestimate the required span.
+    const probe = this.container.ownerDocument.createElement('div');
+    probe.style.cssText =
+      'all:initial!important;position:absolute!important;visibility:hidden!important;contain:strict!important;';
+    probe.style.setProperty('width', `${this.rowHeight}px`, 'important');
+    probe.style.setProperty('height', `${this.rowGap}px`, 'important');
+    const pending = this.mutationObserver?.takeRecords();
+    this.container.append(probe);
+    try {
+      const rect = probe.getBoundingClientRect();
+      this.rowHeight = rect.width > 0 ? rect.width : this.rowHeight;
+      this.rowGap = rect.height;
+    } finally {
+      probe.remove();
+      this.mutationObserver?.takeRecords();
+    }
+    if (pending?.length) this.initializeGridItems();
   }
 
   private initializeGridItems(): void {
     if (!this.container) return;
 
-    this.gridItems = Array.from(this.container.children).filter(
-      (item): item is HTMLElement => item instanceof HTMLElement,
-    );
+    const items = new Set(Array.from(this.container.children).filter(isHTMLElement));
 
-    this.gridItems.forEach((item) => {
-      const images = item.querySelectorAll('img');
-
-      images.forEach((image) => {
-        this.observeImage(image);
-      });
-    });
-  }
-
-  private observeImage(image: HTMLImageElement): void {
-    if (image.complete || this.observedImages.has(image)) return;
-
-    this.observedImages.add(image);
-
-    const onLoad = (): void => this.scheduleLayout();
-
-    if (this.imageAbortController) {
-      image.addEventListener('load', onLoad, {
-        once: true,
-        signal: this.imageAbortController.signal,
-      });
-
-      return;
+    for (const item of this.gridItems.keys()) {
+      if (!items.has(item)) this.releaseItem(item);
     }
 
-    image.addEventListener('load', onLoad, { once: true });
+    for (const item of items) {
+      let state = this.gridItems.get(item);
+      if (!state) {
+        // Release the old owner before taking a snapshot, regardless of observer delivery order.
+        itemOwners.get(item)?.releaseItem(item);
+        state = {
+          value: item.style.getPropertyValue('grid-row-end'),
+          priority: item.style.getPropertyPriority('grid-row-end'),
+        };
+        this.gridItems.set(item, state);
+        itemOwners.set(item, this);
+        this.resizeObserver?.observe(item, { box: 'border-box' });
+      }
+    }
+  }
+
+  private releaseItem(item: HTMLElement): void {
+    const state = this.gridItems.get(item);
+    if (!state) return;
+
+    this.resizeObserver?.unobserve(item);
+    this.gridItems.delete(item);
+
+    if (itemOwners.get(item) === this) {
+      item.style.setProperty('grid-row-end', state.value, state.priority);
+      itemOwners.delete(item);
+    }
   }
 
   private parseCssPixelValue(value: string): number {
-    const parsedValue = Number.parseFloat(value);
+    const parsedValue = value.endsWith('px') ? Number(value.slice(0, -2)) : 0;
 
     return Number.isFinite(parsedValue) ? parsedValue : 0;
   }
@@ -258,10 +311,11 @@ export default class MasonrySimple {
   private storeContainerStyles(): void {
     if (!this.container) return;
 
-    this.originalContainerStyles = {
-      gridAutoRows: this.container.style.gridAutoRows || '',
-      contain: this.container.style.contain || '',
-      alignItems: this.container.style.alignItems || '',
-    };
+    const style = this.container.style;
+    this.originalContainerStyles = ['grid-auto-rows', 'contain', 'align-items'].map((property) => [
+      property,
+      style.getPropertyValue(property),
+      style.getPropertyPriority(property),
+    ]);
   }
 }
