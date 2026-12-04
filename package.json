@@ -1,7 +1,7 @@
 {
   "name": "masonry-simple",
-  "version": "6.0.0-dev.0",
-  "description": "MasonrySimple implements a simple system for placing masonry style elements using CSS Grid. Masonry placement is used for dynamic grids where elements may have different heights and need to be placed neatly without gaps.",
+  "version": "6.0.0",
+  "description": "Masonry layouts with CSS Grid and vanilla JavaScript. Zero dependencies, automatic layout updates, and TypeScript support.",
   "author": "Maxim <m@nilmuse.com>",
   "license": "MIT",
   "repository": {
@@ -69,20 +69,16 @@
   },
   "keywords": [
     "masonry",
-    "layout",
-    "grid",
-    "gallery",
-    "images",
+    "masonry-layout",
+    "css-grid",
+    "grid-layout",
     "responsive",
+    "gallery",
+    "image-gallery",
+    "vanilla-js",
     "javascript",
     "typescript",
-    "css",
-    "web",
-    "frontend",
-    "design",
-    "plugin",
-    "resize",
-    "html",
-    "flexible"
+    "zero-dependencies",
+    "dynamic-content"
   ]
 }
