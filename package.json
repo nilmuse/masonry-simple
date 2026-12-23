@@ -1,8 +1,8 @@
 {
   "name": "masonry-simple",
-  "version": "6.0.1",
+  "version": "6.0.2",
   "description": "Responsive masonry layouts powered by CSS Grid, with automatic layout updates and zero dependencies.",
-  "author": "Max Gordeev <m@nilmuse.com>",
+  "author": "Max Efremov <m@nilmuse.com>",
   "license": "MIT",
   "repository": {
     "type": "git",
